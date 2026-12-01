@@ -164,11 +164,11 @@ static void apply_backend_defaults(options &opts)
     {
         if (opts.backend == backend_kind::tc)
         {
-            opts.object_path = "build/cindersentinel_tc.bpf.o";
+            opts.object_path = "bazel-bin/cindersentinel_tc.bpf.o";
         }
         else
         {
-            opts.object_path = "build/cindersentinel_xdp.bpf.o";
+            opts.object_path = "bazel-bin/cindersentinel_xdp.bpf.o";
         }
     }
 

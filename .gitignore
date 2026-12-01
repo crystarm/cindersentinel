@@ -5,6 +5,10 @@ logs*/*
 
 build*/*
 
+/bazel-*
+/artifacts/
+/.bazelrc.local
+
 docs*/*
 
 tmp/*

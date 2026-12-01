@@ -18,7 +18,9 @@ out="$1"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 
-export PATH="$(pwd)/build:${PATH}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${script_dir}/common.sh"
+export PATH="${BUILD_HOST_DIR}:${PATH}"
 
 # Minimal CBOR policy (non-canonical form is fine; CLI will canonicalize):
 # {
@@ -38,6 +40,6 @@ export PATH="$(pwd)/build:${PATH}"
 printf '\xA3\x01\x75cindersentinel.policy\x02\x01\x04\x80' > "$tmp"
 
 # Canonicalize using CLI
-./build/cindersentinel try "$tmp" --out "$out" >/dev/null
+"${CLI_BIN}" try "$tmp" --out "$out" >/dev/null
 
 echo "OK: wrote canonical policy to $out"

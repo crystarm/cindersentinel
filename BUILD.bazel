@@ -1,0 +1,173 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/build:rules.bzl", "ada_binary", "bpf_object")
+
+package(default_visibility = ["//visibility:private"])
+
+cc_library(
+    name = "policy",
+    srcs = [
+        "src/policy/apply.cpp",
+        "src/policy/cbor.cpp",
+        "src/policy/hash.cpp",
+        "src/policy/maps_pins.cpp",
+        "src/policy/scheme.cpp",
+        "src/policy/state_store.cpp",
+    ],
+    hdrs = glob(["src/policy/*.h"]),
+    includes = ["src"],
+    deps = [
+        "//tools/build:crypto",
+        "//tools/build:libbpf",
+    ],
+)
+
+cc_library(
+    name = "cli_support",
+    srcs = [
+        "src/io_utils/io_utils.cpp",
+        "src/maps/maps.cpp",
+        "src/policy/policy.cpp",
+        "src/runtime/runtime.cpp",
+    ],
+    hdrs = glob([
+        "src/io_utils/*.h",
+        "src/maps/*.h",
+        "src/runtime/*.h",
+    ]),
+    deps = [":policy"],
+)
+
+cc_library(
+    name = "aegis_api",
+    srcs = ["aegis/src/aegis_c_api.cpp"],
+    hdrs = ["aegis/src/aegis_c_api.h"],
+    includes = ["aegis/src"],
+    deps = [":policy"],
+)
+
+cc_binary(
+    name = "cindersentinel",
+    srcs = ["src/cindersentinel.cpp"],
+    deps = [
+        ":cli_support",
+        ":policy",
+    ],
+)
+
+cc_binary(
+    name = "cindersentineld",
+    srcs = ["src/cindersentineld.cpp"],
+    deps = ["//tools/build:libbpf"],
+)
+
+cc_binary(
+    name = "cindersentinel-aegis",
+    srcs = ["aegis/src/aegis_validate.cpp"],
+    deps = [":aegis_api"],
+)
+
+ada_binary(
+    name = "cindersentinel-aegis-ada",
+    src = "aegis/src/cindersentinel_aegis.adb",
+    tags = ["manual"],
+)
+
+bpf_object(
+    name = "cindersentinel_tc_bpf",
+    src = "bpf/cindersentinel_tc.bpf.c",
+    out = "cindersentinel_tc.bpf.o",
+    hdrs = ["bpf/cindersentinel_common.h"],
+)
+
+bpf_object(
+    name = "cindersentinel_xdp_bpf",
+    src = "bpf/cindersentinel_xdp.bpf.c",
+    out = "cindersentinel_xdp.bpf.o",
+    hdrs = ["bpf/cindersentinel_common.h"],
+)
+
+filegroup(
+    name = "host",
+    srcs = [
+        ":cindersentinel",
+        ":cindersentinel-aegis",
+        ":cindersentineld",
+    ],
+)
+
+filegroup(
+    name = "bpf",
+    srcs = [
+        ":cindersentinel_tc_bpf",
+        ":cindersentinel_xdp_bpf",
+    ],
+)
+
+filegroup(
+    name = "release",
+    srcs = [
+        ":bpf",
+        ":host",
+    ],
+)
+
+config_setting(
+    name = "fuzz_enabled",
+    define_values = {"fuzz": "true"},
+)
+
+cc_binary(
+    name = "cindersentinel-cbor-fuzzer",
+    srcs = ["fuzzer/cbor/cbor_fuzzer.cpp"],
+    linkopts = ["-fsanitize=fuzzer,address"],
+    tags = ["manual"],
+    target_compatible_with = select({
+        ":fuzz_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [":aegis_api"],
+)
+
+cc_test(
+    name = "policy_test",
+    size = "small",
+    srcs = ["tests/policy_test.cpp"],
+    deps = [
+        ":aegis_api",
+        ":policy",
+    ],
+)
+
+sh_test(
+    name = "artifacts_test",
+    size = "small",
+    srcs = ["tests/artifacts_test.sh"],
+    args = [
+        "$(rootpath :cindersentinel-aegis)",
+        "$(rootpath :cindersentinel_tc_bpf)",
+        "$(rootpath :cindersentinel_xdp_bpf)",
+    ],
+    data = [
+        ":cindersentinel-aegis",
+        ":cindersentinel_tc_bpf",
+        ":cindersentinel_xdp_bpf",
+    ],
+)
+
+sh_test(
+    name = "ada_test",
+    size = "small",
+    srcs = ["tests/ada_test.sh"],
+    args = [
+        "$(rootpath :cindersentinel-aegis)",
+        "$(rootpath :cindersentinel-aegis-ada)",
+    ],
+    data = [
+        ":cindersentinel-aegis",
+        ":cindersentinel-aegis-ada",
+    ],
+    tags = ["manual"],
+)

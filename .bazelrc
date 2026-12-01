@@ -1,0 +1,25 @@
+build --compilation_mode=opt
+build --cxxopt=-std=c++20
+build --copt=-g
+build --strip=never
+
+test --test_output=errors
+
+build:debug --compilation_mode=dbg
+
+# Instrument dependencies as well as the fuzz entry point. Only the fuzzer
+# target links libFuzzer's main; other binaries can still use this configuration.
+build:fuzz --repo_env=CC=clang
+build:fuzz --repo_env=CXX=clang++
+build:fuzz --define=fuzz=true
+build:fuzz --copt=-fsanitize=fuzzer-no-link,address
+build:fuzz --copt=-fno-omit-frame-pointer
+build:fuzz --linkopt=-fsanitize=address
+
+build:coverage --config=fuzz
+build:coverage --copt=-fprofile-instr-generate
+build:coverage --copt=-fcoverage-mapping
+build:coverage --copt=-fcoverage-compilation-dir=.
+build:coverage --linkopt=-fprofile-instr-generate
+
+try-import %workspace%/.bazelrc.local

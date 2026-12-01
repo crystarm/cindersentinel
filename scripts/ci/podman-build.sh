@@ -1,53 +1,41 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${script_dir}/../common.sh"
+cd "${ROOT_DIR}"
+
 img="${CI_DEBIAN_IMAGE:-docker.io/library/debian:13}"
-uid="$(id -u)"
-gid="$(id -g)"
 
 echo "podman: $(podman --version)"
 echo "image : ${img}"
-echo "uid:gid: ${uid}:${gid}"
 
 podman pull "${img}"
-
 podman run --rm -t \
   --pull=never \
-  -v "$(pwd):/work" \
+  -v "${ROOT_DIR}:/work" \
   -w /work \
   -e "CI=1" \
-  -e "UID=${uid}" \
-  -e "GID=${gid}" \
+  -e "BAZEL=${BAZEL}" \
   "${img}" \
   bash -lc '
     set -euo pipefail
+    bash ./scripts/ci/install-deps.sh
 
-    export DEBIAN_FRONTEND=noninteractive
+    bash ./scripts/build.sh --all --ada
+    "${BAZEL:-bazel}" test //...
 
-    apt-get update
-    apt-get install -y --no-install-recommends \
-      ca-certificates \
-      cmake make pkg-config \
-      clang lld llvm \
-      g++ \
-      gnat \
-      libssl-dev \
-      libbpf-dev libelf-dev zlib1g-dev \
-      dpkg-dev \
-      xz-utils git
+    # Dereference Bazel outputs before the container cache is destroyed. Stage
+    # the ordinary build before --config=fuzz changes the bazel-bin symlink.
+    mkdir -p artifacts
+    cp -L bazel-bin/cindersentinel bazel-bin/cindersentineld \
+      bazel-bin/cindersentinel-aegis bazel-bin/cindersentinel-aegis-ada \
+      bazel-bin/cindersentinel_tc.bpf.o bazel-bin/cindersentinel_xdp.bpf.o \
+      artifacts/
 
-    echo "clang: $(clang --version | head -n1 || true)"
-    echo "cmake: $(cmake --version | head -n1 || true)"
-    echo "dpkg-architecture: $(dpkg-architecture -qDEB_HOST_MULTIARCH || true)"
-    echo "libbpf (pkg-config): $(pkg-config --modversion libbpf || true)"
-
-    ./scripts/build-host.sh
-
-    if [[ -n "${UID:-}" && -n "${GID:-}" ]]; then
-      chown -R "${UID}:${GID}" build-host build || true
-    fi
+    bash ./scripts/build-fuzzer.sh
+    cp -L bazel-bin/cindersentinel-cbor-fuzzer artifacts/
   '
 
-echo "ok: build finished"
-ls -la build-host || true
-ls -la build || true
+echo "ok: build and tests finished; artifacts staged in ${ROOT_DIR}/artifacts"
+ls -la artifacts

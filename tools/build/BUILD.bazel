@@ -1,0 +1,57 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "repositories.bzl",
+    "rules.bzl",
+])
+
+# These libraries intentionally come from the Linux development environment,
+# just like the native C++ compiler configured by rules_cc.
+cc_library(
+    name = "libbpf",
+    linkopts = [
+        "-lbpf",
+        "-lelf",
+        "-lz",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+cc_library(
+    name = "crypto",
+    linkopts = ["-lcrypto"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+toolchain_type(name = "bpf_toolchain_type")
+
+toolchain_type(name = "ada_toolchain_type")
+
+# Native builds only: the UAPI headers and GNAT runtime belong to the execution
+# machine. Do not silently use them for a different target architecture.
+[
+    toolchain(
+        name = "%s_%s_toolchain" % (language, cpu),
+        exec_compatible_with = [
+            "@platforms//os:linux",
+            "@platforms//cpu:" + cpu,
+        ],
+        tags = ["manual"],
+        target_compatible_with = [
+            "@platforms//os:linux",
+            "@platforms//cpu:" + cpu,
+        ],
+        toolchain = "@local_%s//:toolchain" % language,
+        toolchain_type = ":%s_toolchain_type" % language,
+    )
+    for language in [
+        "ada",
+        "bpf",
+    ]
+    for cpu in [
+        "x86_64",
+        "aarch64",
+    ]
+]

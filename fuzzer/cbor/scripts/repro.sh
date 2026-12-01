@@ -8,8 +8,8 @@ Usage: repro.sh <input> [--] [extra libFuzzer args...]
 Reproduce a crashing/mismatching input for cindersentinel-cbor-fuzzer.
 
 Defaults:
-  - Looks for fuzzer binary in ./build-host/cindersentinel-cbor-fuzzer
-  - Uses ./build-host/cindersentinel-aegis-ada (required) as Ada validator
+  - Looks for fuzzer binary in ./bazel-bin/cindersentinel-cbor-fuzzer
+  - Uses ./bazel-bin/cindersentinel-aegis-ada (required) as Ada validator
   - Runs with -runs=1
 
 Env overrides:
@@ -20,7 +20,7 @@ Env overrides:
 
 Examples:
   ./repro.sh ./fuzzer/cbor/corpus/crash-1234
-  FUZZER_BIN=./build-host/cindersentinel-cbor-fuzzer ./repro.sh ./crash.bin -runs=1 -print_final_stats=1
+  FUZZER_BIN=./bazel-bin/cindersentinel-cbor-fuzzer ./repro.sh ./crash.bin -runs=1 -print_final_stats=1
 USAGE
 }
 
@@ -44,20 +44,21 @@ fi
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
-fuzzer_bin_default="${root_dir}/build-host/cindersentinel-cbor-fuzzer"
-aegis_bin_default="${root_dir}/build-host/cindersentinel-aegis-ada"
+fuzzer_bin_default="${root_dir}/bazel-bin/cindersentinel-cbor-fuzzer"
+aegis_bin_default="${root_dir}/bazel-bin/cindersentinel-aegis-ada"
 
 fuzzer_bin="${FUZZER_BIN:-$fuzzer_bin_default}"
 aegis_bin="${AEGIS_BIN:-$aegis_bin_default}"
 
 if [[ ! -x "$fuzzer_bin" ]]; then
   echo "repro: fuzzer binary not found or not executable: $fuzzer_bin" >&2
-  echo "repro: build with: cmake -B build-host -DENABLE_FUZZERS=ON && cmake --build build-host" >&2
+  echo "repro: build with: bash ${root_dir}/scripts/build-fuzzer.sh (requires GNAT)" >&2
   exit 2
 fi
 
 if [[ ! -x "$aegis_bin" ]]; then
   echo "repro: Ada validator not found or not executable: $aegis_bin" >&2
+  echo "repro: build with: bash ${root_dir}/scripts/build-fuzzer.sh (requires GNAT)" >&2
   exit 2
 fi
 export CINDERSENTINEL_AEGIS="$aegis_bin"

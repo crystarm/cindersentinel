@@ -1,0 +1,13 @@
+module(
+    name = "cindersentinel",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+
+local_tools = use_extension("//tools/build:repositories.bzl", "local_tools")
+use_repo(local_tools, "local_ada", "local_bpf")
+
+register_toolchains("//tools/build:all")

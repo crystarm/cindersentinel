@@ -1,4 +1,4 @@
-name: build (podman + debian)
+name: build (bazel + podman + debian)
 
 on:
   push:
@@ -18,17 +18,12 @@ jobs:
           sudo apt-get install -y podman
           podman --version
 
-      - name: Build in debian container
-        run: |
-          chmod +x scripts/ci/podman-build.sh
-          scripts/ci/podman-build.sh
+      - name: Build and test with Bazel in Debian 13
+        run: bash scripts/ci/podman-build.sh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: cindersentinel-build
-          path: |
-            build-host/cindersentinel
-            build-host/cindersentineld
-            build/*.bpf.o
-            build-host/CMakeCache.txt
+          path: artifacts/
+          if-no-files-found: error

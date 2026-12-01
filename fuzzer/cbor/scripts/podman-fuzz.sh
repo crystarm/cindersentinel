@@ -6,15 +6,18 @@ usage() {
 Usage: podman-fuzz.sh <command> [options]
 
 Commands:
-  build-image        Build the fuzzing image (podman).
-  run-fuzz           Run libFuzzer in the container.
-  run-repro          Reproduce a single input in the container.
-  run-cov            Run corpus-based coverage and generate HTML with llvm-cov.
+  build-image        Pull the base image and check toolchain installation.
+  run-fuzz           Build with Bazel and run libFuzzer in the container.
+  run-repro          Build with Bazel and reproduce a single input in the container.
+  run-cov            Build with --config=coverage and generate HTML with llvm-cov.
+
+Each disposable container installs dependencies and the pinned Bazel version.
 
 Common options (env):
   PODMAN_IMAGE        Image to use (default: docker.io/library/debian:13)
   PODMAN_NAME         Container name (default: cs-fuzz)
   WORKDIR             Project workdir inside container (default: /work)
+  BAZEL               Bazel executable inside the container (default: bazel)
 
 Fuzzing options (env):
   FUZZ_TIME_SEC       Fuzzing time in seconds (default: 3600)
@@ -24,7 +27,7 @@ Fuzzing options (env):
   FUZZ_CORPUS_DIR     Runtime corpus directory (default: fuzzer/cbor/corpus.run)
   FUZZ_ARTIFACT_DIR   Crash artifacts directory (default: fuzzer/cbor/artifacts)
   FUZZ_ARGS           Extra libFuzzer args (default: empty)
-  CINDERSENTINEL_AEGIS  Path to Ada validator (required; default: build-host/cindersentinel-aegis-ada)
+  CINDERSENTINEL_AEGIS  Path to Ada validator (required; default: bazel-bin/cindersentinel-aegis-ada)
   CINDERSENTINEL_AEGIS_TIMEOUT_MS  Ada validator timeout in ms (default: 1000)
 
 Repro options (env):
@@ -81,89 +84,53 @@ ensure_dirs() {
            "${root_dir}/${COV_PROFILE_DIR}"
 }
 
-build_image() {
-  podman pull "${PODMAN_IMAGE}"
+run_container() {
   podman run --rm -t \
     --pull=never \
     -v "${root_dir}:${WORKDIR}" \
     -w "${WORKDIR}" \
     -e "CI=1" \
-    -e "UID=${uid}" \
-    -e "GID=${gid}" \
+    -e "BAZEL=${BAZEL:-bazel}" \
     "${PODMAN_IMAGE}" \
     bash -lc '
       set -euo pipefail
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y --no-install-recommends \
-        ca-certificates \
-        cmake make pkg-config \
-        clang lld llvm \
-        g++ \
-        gnat \
-        libssl-dev \
-        libbpf-dev libelf-dev zlib1g-dev \
-        dpkg-dev \
-        xz-utils git
-      echo "clang: $(clang --version | head -n1 || true)"
-      echo "cmake: $(cmake --version | head -n1 || true)"
-      echo "libbpf (pkg-config): $(pkg-config --modversion libbpf || true)"
-      echo "ok: toolchain ready"
-    '
+      bash ./scripts/ci/install-deps.sh
+      "$@"
+    ' bash "$@"
+}
+
+build_image() {
+  podman pull "${PODMAN_IMAGE}"
+  run_container true
+  echo "ok: toolchain checked; each run installs it in a fresh container"
 }
 
 run_fuzz() {
   ensure_dirs
-  podman run --rm -t \
-    --pull=never \
-    -v "${root_dir}:${WORKDIR}" \
-    -w "${WORKDIR}" \
-    -e "CI=1" \
-    -e "UID=${uid}" \
-    -e "GID=${gid}" \
-    "${PODMAN_IMAGE}" \
-    bash -lc "
-      set -euo pipefail
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y --no-install-recommends \
-        ca-certificates \
-        cmake make pkg-config \
-        clang lld llvm \
-        g++ \
-        gnat \
-        libssl-dev \
-        libbpf-dev libelf-dev zlib1g-dev \
-        dpkg-dev \
-        xz-utils git
+  run_container bash -lc "
+    set -euo pipefail
+    bash ./scripts/build-fuzzer.sh
 
-      cmake -S . -B build-host -DENABLE_FUZZERS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      cmake --build build-host -j
+    export ASAN_OPTIONS=\"\${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:detect_leaks=0:allocator_may_return_null=1}\"
+    export UBSAN_OPTIONS=\"\${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}\"
+    export CINDERSENTINEL_AEGIS=\"\${CINDERSENTINEL_AEGIS:-${WORKDIR}/bazel-bin/cindersentinel-aegis-ada}\"
+    if [[ ! -x \"\${CINDERSENTINEL_AEGIS}\" ]]; then
+      echo \"error: Ada validator not found: \${CINDERSENTINEL_AEGIS}\" >&2
+      exit 2
+    fi
 
-      gnatmake -gnat2012 -O2 -o build-host/cindersentinel-aegis-ada aegis/src/cindersentinel_aegis.adb
+    mkdir -p \"${FUZZ_CORPUS_DIR}\" \"${FUZZ_ARTIFACT_DIR}\"
 
-      export ASAN_OPTIONS=\"\${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:detect_leaks=0:allocator_may_return_null=1}\"
-      export UBSAN_OPTIONS=\"\${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}\"
-      export CINDERSENTINEL_AEGIS=\"\${CINDERSENTINEL_AEGIS:-${WORKDIR}/build-host/cindersentinel-aegis-ada}\"
-      if [[ ! -x \"\${CINDERSENTINEL_AEGIS}\" ]]; then
-        echo \"error: Ada validator not found: \${CINDERSENTINEL_AEGIS}\" >&2
-        exit 2
-      fi
+    ./bazel-bin/cindersentinel-cbor-fuzzer \
+      -max_total_time=${FUZZ_TIME_SEC} \
+      -jobs=${FUZZ_JOBS} \
+      -workers=${FUZZ_WORKERS} \
+      -artifact_prefix=${FUZZ_ARTIFACT_DIR}/ \
+      ${FUZZ_ARGS} \
+      ${FUZZ_SEED_DIR} ${FUZZ_CORPUS_DIR}
 
-      mkdir -p \"${FUZZ_CORPUS_DIR}\" \"${FUZZ_ARTIFACT_DIR}\"
-
-      ./build-host/cindersentinel-cbor-fuzzer \
-        -max_total_time=${FUZZ_TIME_SEC} \
-        -jobs=${FUZZ_JOBS} \
-        -workers=${FUZZ_WORKERS} \
-        -artifact_prefix=${FUZZ_ARTIFACT_DIR}/ \
-        ${FUZZ_ARGS} \
-        ${FUZZ_SEED_DIR} ${FUZZ_CORPUS_DIR}
-
-      if [[ -n \"${uid:-}\" && -n \"${gid:-}\" ]]; then
-        chown -R \"${uid}:${gid}\" build-host \"${FUZZ_CORPUS_DIR}\" \"${FUZZ_ARTIFACT_DIR}\" || true
-      fi
-    "
+    chown -R \"${uid}:${gid}\" \"${FUZZ_CORPUS_DIR}\" \"${FUZZ_ARTIFACT_DIR}\" || true
+  "
 }
 
 run_repro() {
@@ -172,110 +139,55 @@ run_repro() {
     exit 2
   fi
 
-  podman run --rm -t \
-    --pull=never \
-    -v "${root_dir}:${WORKDIR}" \
-    -w "${WORKDIR}" \
-    -e "CI=1" \
-    -e "UID=${uid}" \
-    -e "GID=${gid}" \
-    "${PODMAN_IMAGE}" \
-    bash -lc "
-      set -euo pipefail
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y --no-install-recommends \
-        ca-certificates \
-        cmake make pkg-config \
-        clang lld llvm \
-        g++ \
-        gnat \
-        libssl-dev \
-        libbpf-dev libelf-dev zlib1g-dev \
-        dpkg-dev \
-        xz-utils git
+  run_container bash -lc "
+    set -euo pipefail
+    bash ./scripts/build-fuzzer.sh
 
-      cmake -S . -B build-host -DENABLE_FUZZERS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      cmake --build build-host -j
+    export ASAN_OPTIONS=\"\${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:detect_leaks=0:allocator_may_return_null=1}\"
+    export UBSAN_OPTIONS=\"\${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}\"
+    export CINDERSENTINEL_AEGIS=\"\${CINDERSENTINEL_AEGIS:-${WORKDIR}/bazel-bin/cindersentinel-aegis-ada}\"
+    if [[ ! -x \"\${CINDERSENTINEL_AEGIS}\" ]]; then
+      echo \"error: Ada validator not found: \${CINDERSENTINEL_AEGIS}\" >&2
+      exit 2
+    fi
 
-      gnatmake -gnat2012 -O2 -o build-host/cindersentinel-aegis-ada aegis/src/cindersentinel_aegis.adb
-
-      export ASAN_OPTIONS=\"\${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:detect_leaks=0:allocator_may_return_null=1}\"
-      export UBSAN_OPTIONS=\"\${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}\"
-      export CINDERSENTINEL_AEGIS=\"\${CINDERSENTINEL_AEGIS:-${WORKDIR}/build-host/cindersentinel-aegis-ada}\"
-      if [[ ! -x \"\${CINDERSENTINEL_AEGIS}\" ]]; then
-        echo \"error: Ada validator not found: \${CINDERSENTINEL_AEGIS}\" >&2
-        exit 2
-      fi
-
-      ./build-host/cindersentinel-cbor-fuzzer -runs=1 \"${REPRO_INPUT}\"
-
-      if [[ -n \"${uid:-}\" && -n \"${gid:-}\" ]]; then
-        chown -R \"${uid}:${gid}\" build-host || true
-      fi
-    "
+    ./bazel-bin/cindersentinel-cbor-fuzzer -runs=1 \"${REPRO_INPUT}\"
+  "
 }
 
 run_cov() {
   ensure_dirs
-  podman run --rm -t \
-    --pull=never \
-    -v "${root_dir}:${WORKDIR}" \
-    -w "${WORKDIR}" \
-    -e "CI=1" \
-    -e "UID=${uid}" \
-    -e "GID=${gid}" \
-    "${PODMAN_IMAGE}" \
-    bash -lc "
-      set -euo pipefail
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y --no-install-recommends \
-        ca-certificates \
-        cmake make pkg-config \
-        clang lld llvm \
-        g++ \
-        gnat \
-        libssl-dev \
-        libbpf-dev libelf-dev zlib1g-dev \
-        dpkg-dev \
-        xz-utils git
+  run_container bash -lc "
+    set -euo pipefail
+    bash ./scripts/build-fuzzer.sh --config=coverage
 
-      cmake -S . -B build-host -DENABLE_FUZZERS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-        -DCMAKE_C_FLAGS='-fprofile-instr-generate -fcoverage-mapping' \
-        -DCMAKE_CXX_FLAGS='-fprofile-instr-generate -fcoverage-mapping'
-      cmake --build build-host -j
+    export ASAN_OPTIONS=\"\${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:detect_leaks=0:allocator_may_return_null=1}\"
+    export UBSAN_OPTIONS=\"\${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}\"
+    export CINDERSENTINEL_AEGIS=\"\${CINDERSENTINEL_AEGIS:-${WORKDIR}/bazel-bin/cindersentinel-aegis-ada}\"
+    if [[ ! -x \"\${CINDERSENTINEL_AEGIS}\" ]]; then
+      echo \"error: Ada validator not found: \${CINDERSENTINEL_AEGIS}\" >&2
+      exit 2
+    fi
 
-      gnatmake -gnat2012 -O2 -o build-host/cindersentinel-aegis-ada aegis/src/cindersentinel_aegis.adb
+    mkdir -p \"${COV_PROFILE_DIR}\" \"${COV_OUT_DIR}\"
 
-      export ASAN_OPTIONS=\"\${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:detect_leaks=0:allocator_may_return_null=1}\"
-      export UBSAN_OPTIONS=\"\${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}\"
-      export CINDERSENTINEL_AEGIS=\"\${CINDERSENTINEL_AEGIS:-${WORKDIR}/build-host/cindersentinel-aegis-ada}\"
-      if [[ ! -x \"\${CINDERSENTINEL_AEGIS}\" ]]; then
-        echo \"error: Ada validator not found: \${CINDERSENTINEL_AEGIS}\" >&2
-        exit 2
-      fi
+    LLVM_PROFILE_FILE=\"${COV_PROFILE_DIR}/cbor-fuzzer-%p.profraw\" \
+      ./bazel-bin/cindersentinel-cbor-fuzzer \
+        -runs=0 \
+        ${COV_SEED_DIR} ${COV_CORPUS_DIR}
 
-      mkdir -p \"${COV_PROFILE_DIR}\" \"${COV_OUT_DIR}\"
+    llvm-profdata merge -sparse ${COV_PROFILE_DIR}/*.profraw -o ${COV_PROFILE_DIR}/cbor-fuzzer.profdata
 
-      LLVM_PROFILE_FILE=\"${COV_PROFILE_DIR}/cbor-fuzzer-%p.profraw\" \
-        ./build-host/cindersentinel-cbor-fuzzer \
-          -runs=0 \
-          ${COV_SEED_DIR} ${COV_CORPUS_DIR}
+    llvm-cov show \
+      ./bazel-bin/cindersentinel-cbor-fuzzer \
+      -instr-profile=${COV_PROFILE_DIR}/cbor-fuzzer.profdata \
+      -compilation-dir=${WORKDIR} \
+      -format=html \
+      -output-dir=${COV_OUT_DIR} \
+      -object ./bazel-bin/cindersentinel-cbor-fuzzer
 
-      llvm-profdata merge -sparse ${COV_PROFILE_DIR}/*.profraw -o ${COV_PROFILE_DIR}/cbor-fuzzer.profdata
-
-      llvm-cov show \
-        ./build-host/cindersentinel-cbor-fuzzer \
-        -instr-profile=${COV_PROFILE_DIR}/cbor-fuzzer.profdata \
-        -format=html \
-        -output-dir=${COV_OUT_DIR} \
-        -object ./build-host/cindersentinel-cbor-fuzzer
-
-      if [[ -n \"${uid:-}\" && -n \"${gid:-}\" ]]; then
-        chown -R \"${uid}:${gid}\" build-host \"${COV_PROFILE_DIR}\" \"${COV_OUT_DIR}\" || true
-      fi
-    "
+    chown -R \"${uid}:${gid}\" \"${COV_PROFILE_DIR}\" \"${COV_OUT_DIR}\" || true
+  "
 }
 
 case "$command" in
